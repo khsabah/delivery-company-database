@@ -1,0 +1,110 @@
+-- Delivery Company Database
+-- 04_views.sql
+
+BEGIN;
+
+-- Shipment Details
+
+CREATE VIEW delivery.shipment_details AS
+
+SELECT
+    sh.shipment_id,
+    sh.tracking_number,
+    sh.shipment_type,
+    sh.order_reference,
+    sh.purchase_order_reference,
+    c.company_id,
+    c.company_code,
+    c.name AS company_name,
+    s.service_id,
+    s.service_name,
+    sh.delivery_fee,
+    sh.status,
+    sh.created_at,
+    sh.updated_at,
+    sh.estimated_delivery_at,
+    sh.picked_up_at,
+    sh.delivered_at
+
+FROM delivery.shipment sh
+
+JOIN delivery.delivery_service s
+    ON s.service_id = sh.service_id
+
+JOIN delivery.delivery_company c
+    ON c.company_id = s.company_id;
+
+
+-- Available Delivery Services
+
+CREATE VIEW delivery.active_services AS
+
+SELECT
+    s.service_id,
+    c.company_id,
+    c.company_code,
+    c.name AS company_name,
+    s.service_name,
+    s.price
+
+FROM delivery.delivery_service s
+
+JOIN delivery.delivery_company c
+    USING (company_id)
+
+WHERE s.is_active
+    AND c.is_active;
+
+
+-- Company Statistics
+
+CREATE VIEW delivery.company_summary AS
+
+SELECT
+    c.company_id,
+    c.name AS company_name,
+
+    COUNT(sh.shipment_id) AS total_shipments,
+
+    COUNT(sh.shipment_id) FILTER (
+        WHERE sh.status = 'delivered'
+    ) AS delivered_shipments,
+
+    COUNT(sh.shipment_id) FILTER (
+        WHERE sh.status IN (
+            'pending',
+            'picked_up',
+            'in_transit',
+            'out_for_delivery',
+            'failed'
+        )
+    ) AS open_shipments,
+
+    COUNT(sh.shipment_id) FILTER (
+        WHERE sh.status IN (
+            'cancelled',
+            'returned'
+        )
+    ) AS closed_exceptions,
+
+    COALESCE(
+        SUM(sh.delivery_fee) FILTER (
+            WHERE sh.status = 'delivered'
+        ), 0
+    )::numeric AS delivered_fee_total_jod
+
+FROM delivery.delivery_company c
+
+LEFT JOIN delivery.delivery_service s
+    ON s.company_id = c.company_id
+
+LEFT JOIN delivery.shipment sh
+    ON sh.service_id = s.service_id
+
+GROUP BY c.company_id, c.name;
+
+
+COMMENT ON VIEW delivery.company_summary
+IS 'Operational fee totals only, not collected payments or recognized revenue.';
+
+COMMIT;
