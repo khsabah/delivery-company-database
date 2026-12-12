@@ -1,0 +1,277 @@
+-- Delivery Company Database
+-- 05_sample_data.sql
+-- Fictional data for development only
+
+BEGIN;
+
+-- Insert Delivery Companies
+
+INSERT INTO delivery.delivery_company (
+    company_code,
+    name,
+    email
+)
+VALUES
+    (
+        'DEMO_AMMAN',
+        'Demo Amman Express',
+        'amman@example.invalid'
+    ),
+    (
+        'DEMO_SUPPLY',
+        'Demo Supply Logistics',
+        'supply@example.invalid'
+    ),
+    (
+        'DEMO_REGIONAL',
+        'Demo Regional Courier',
+        'regional@example.invalid'
+    );
+
+
+-- Insert Delivery Services
+
+INSERT INTO delivery.delivery_service (
+    company_id,
+    service_name,
+    price
+)
+
+SELECT
+    c.company_id,
+    x.service_name,
+    x.price
+
+FROM (
+    VALUES
+        ('DEMO_AMMAN', 'Standard', 2.500),
+        ('DEMO_AMMAN', 'Express', 4.000),
+        ('DEMO_SUPPLY', 'Bulk Freight', 12.000),
+        ('DEMO_REGIONAL', 'Intercity', 5.000)
+) AS x(company_code, service_name, price)
+
+JOIN delivery.delivery_company c
+    USING (company_code);
+
+
+-- Customer Shipment 1
+
+INSERT INTO delivery.shipment (
+    service_id,
+    shipment_type,
+    order_reference,
+    tracking_number,
+    pickup_address,
+    delivery_address
+)
+
+SELECT
+    service_id,
+    'customer_delivery',
+    'ORD-DEMO-1001',
+    'DEMO-TRK-1001',
+    'Demo shop, Amman',
+    'Demo customer, Amman'
+
+FROM delivery.active_services
+
+WHERE company_code = 'DEMO_AMMAN'
+    AND service_name = 'Standard';
+
+
+-- Customer Shipment 2
+
+INSERT INTO delivery.shipment (
+    service_id,
+    shipment_type,
+    order_reference,
+    tracking_number,
+    pickup_address,
+    delivery_address
+)
+
+SELECT
+    service_id,
+    'customer_delivery',
+    'ORD-DEMO-1002',
+    'DEMO-TRK-1002',
+    'Demo shop, Amman',
+    'Demo customer, Amman'
+
+FROM delivery.active_services
+
+WHERE company_code = 'DEMO_AMMAN'
+    AND service_name = 'Express';
+
+
+-- Supplier Shipment 1
+
+INSERT INTO delivery.shipment (
+    service_id,
+    shipment_type,
+    purchase_order_reference,
+    tracking_number,
+    pickup_address,
+    delivery_address,
+    delivery_fee
+)
+
+SELECT
+    service_id,
+    'supplier_delivery',
+    'PO-DEMO-2001',
+    'DEMO-TRK-2001',
+    'Demo supplier, Zarqa',
+    'Demo supermarket, Amman',
+    14.250
+
+FROM delivery.active_services
+
+WHERE company_code = 'DEMO_SUPPLY'
+    AND service_name = 'Bulk Freight';
+
+
+-- Supplier Shipment 2 (Partial Delivery)
+
+INSERT INTO delivery.shipment (
+    service_id,
+    shipment_type,
+    purchase_order_reference,
+    tracking_number,
+    pickup_address,
+    delivery_address
+)
+
+SELECT
+    service_id,
+    'supplier_delivery',
+    'PO-DEMO-2001',
+    'DEMO-TRK-2002',
+    'Demo supplier, Zarqa',
+    'Demo supermarket, Amman'
+
+FROM delivery.active_services
+
+WHERE company_code = 'DEMO_SUPPLY'
+    AND service_name = 'Bulk Freight';
+
+
+-- Customer Shipment 3
+
+INSERT INTO delivery.shipment (
+    service_id,
+    shipment_type,
+    order_reference,
+    tracking_number,
+    pickup_address,
+    delivery_address
+)
+
+SELECT
+    service_id,
+    'customer_delivery',
+    'ORD-DEMO-1003',
+    'DEMO-TRK-1003',
+    'Demo shop, Irbid',
+    'Demo customer, Amman'
+
+FROM delivery.active_services
+
+WHERE company_code = 'DEMO_REGIONAL'
+    AND service_name = 'Intercity';
+
+
+-- Simulate shipment status updates
+
+DO $$
+DECLARE
+    a BIGINT;
+    b BIGINT;
+    c BIGINT;
+    d BIGINT;
+
+BEGIN
+
+    SELECT shipment_id INTO STRICT a
+    FROM delivery.shipment
+    WHERE tracking_number = 'DEMO-TRK-1001';
+
+    SELECT shipment_id INTO STRICT b
+    FROM delivery.shipment
+    WHERE tracking_number = 'DEMO-TRK-1002';
+
+    SELECT shipment_id INTO STRICT c
+    FROM delivery.shipment
+    WHERE tracking_number = 'DEMO-TRK-2001';
+
+    SELECT shipment_id INTO STRICT d
+    FROM delivery.shipment
+    WHERE tracking_number = 'DEMO-TRK-1003';
+
+
+    -- Successful shipment
+
+    PERFORM delivery.change_shipment_status(
+        a, 'pending', 'picked_up'
+    );
+
+    PERFORM delivery.change_shipment_status(
+        a, 'picked_up', 'in_transit'
+    );
+
+    PERFORM delivery.change_shipment_status(
+        a, 'in_transit', 'out_for_delivery'
+    );
+
+    PERFORM delivery.change_shipment_status(
+        a, 'out_for_delivery', 'delivered',
+        'Demo delivery completed'
+    );
+
+
+    -- Cancelled shipment
+
+    PERFORM delivery.change_shipment_status(
+        b, 'pending', 'cancelled',
+        'Demo customer cancellation'
+    );
+
+
+    -- Shipment in transit
+
+    PERFORM delivery.change_shipment_status(
+        c, 'pending', 'picked_up'
+    );
+
+    PERFORM delivery.change_shipment_status(
+        c, 'picked_up', 'in_transit'
+    );
+
+
+    -- Failed shipment
+
+    PERFORM delivery.change_shipment_status(
+        d, 'pending', 'picked_up'
+    );
+
+    PERFORM delivery.change_shipment_status(
+        d, 'picked_up', 'in_transit'
+    );
+
+    PERFORM delivery.change_shipment_status(
+        d, 'in_transit', 'out_for_delivery'
+    );
+
+    PERFORM delivery.change_shipment_status(
+        d, 'out_for_delivery', 'failed',
+        'Demo recipient unavailable'
+    );
+
+END;
+$$;
+
+COMMIT;
+
+SELECT *
+FROM delivery.shipment_details
+ORDER BY shipment_id;
