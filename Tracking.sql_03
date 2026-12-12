@@ -1,0 +1,157 @@
+-- Delivery Company Database
+-- 03_tracking.sql
+
+BEGIN;
+
+-- Automatically record shipment status changes
+
+CREATE FUNCTION delivery.record_shipment_status()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+
+    IF TG_OP = 'INSERT' THEN
+
+        INSERT INTO delivery.shipment_history (
+            shipment_id,
+            previous_status,
+            status,
+            date,
+            note
+        )
+        VALUES (
+            NEW.shipment_id,
+            NULL,
+            NEW.status,
+            NEW.updated_at,
+            NEW.status_note
+        );
+
+    ELSIF NEW.status IS DISTINCT FROM OLD.status THEN
+
+        INSERT INTO delivery.shipment_history (
+            shipment_id,
+            previous_status,
+            status,
+            date,
+            note
+        )
+        VALUES (
+            NEW.shipment_id,
+            OLD.status,
+            NEW.status,
+            NEW.updated_at,
+            NEW.status_note
+        );
+
+    END IF;
+
+    RETURN NEW;
+
+END;
+$$;
+
+CREATE TRIGGER shipment_status_history
+AFTER INSERT OR UPDATE ON delivery.shipment
+FOR EACH ROW
+EXECUTE FUNCTION delivery.record_shipment_status();
+
+
+-- Protect shipment history against direct modification
+
+CREATE FUNCTION delivery.guard_history()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+
+    IF TG_OP = 'INSERT' AND pg_trigger_depth() = 2 THEN
+        RETURN NEW;
+    END IF;
+
+    RAISE EXCEPTION
+        'Shipment history is managed automatically'
+        USING ERRCODE = '23514';
+
+END;
+$$;
+
+CREATE TRIGGER shipment_history_guard
+BEFORE INSERT OR UPDATE OR DELETE
+ON delivery.shipment_history
+FOR EACH ROW
+EXECUTE FUNCTION delivery.guard_history();
+
+
+-- Prevent truncating shipment history
+
+CREATE FUNCTION delivery.block_history_truncate()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+
+    RAISE EXCEPTION
+        'Shipment history cannot be truncated'
+        USING ERRCODE = '23514';
+
+END;
+$$;
+
+CREATE TRIGGER shipment_history_no_truncate
+BEFORE TRUNCATE ON delivery.shipment_history
+FOR EACH STATEMENT
+EXECUTE FUNCTION delivery.block_history_truncate();
+
+
+-- Update shipment status safely
+
+CREATE FUNCTION delivery.change_shipment_status(
+    p_shipment_id BIGINT,
+    p_expected_status TEXT,
+    p_new_status TEXT,
+    p_note TEXT DEFAULT NULL
+)
+RETURNS delivery.shipment
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_row delivery.shipment%ROWTYPE;
+
+BEGIN
+
+    IF p_expected_status IS NULL
+        OR p_new_status IS NULL
+        OR p_expected_status = p_new_status
+    THEN
+
+        RAISE EXCEPTION
+            'A distinct expected and new status are required'
+            USING ERRCODE = '22023';
+
+    END IF;
+
+    UPDATE delivery.shipment
+    SET
+        status = p_new_status,
+        status_note = NULLIF(btrim(p_note), '')
+    WHERE shipment_id = p_shipment_id
+        AND status = p_expected_status
+
+    RETURNING * INTO v_row;
+
+    IF NOT FOUND THEN
+
+        RAISE EXCEPTION
+            'Shipment missing or status changed; refresh and retry'
+            USING ERRCODE = 'P0001';
+
+    END IF;
+
+    RETURN v_row;
+
+END;
+$$;
+
+COMMIT;
