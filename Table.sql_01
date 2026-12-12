@@ -1,0 +1,220 @@
+-- Delivery Company Database
+-- PostgreSQL 15+
+-- 01_tables.sql
+
+BEGIN;
+
+CREATE SCHEMA delivery;
+
+-- Delivery Companies
+
+CREATE TABLE delivery.delivery_company (
+    company_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    company_code VARCHAR(30) NOT NULL UNIQUE
+        CHECK (company_code ~ '^[A-Z][A-Z0-9_-]{1,29}$'),
+    name VARCHAR(150) NOT NULL
+        CHECK (btrim(name) <> ''),
+    phone VARCHAR(30),
+    email VARCHAR(254),
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
+-- Delivery Services
+
+CREATE TABLE delivery.delivery_service (
+    service_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    company_id BIGINT NOT NULL
+        REFERENCES delivery.delivery_company(company_id)
+        ON DELETE RESTRICT,
+    service_name VARCHAR(100) NOT NULL
+        CHECK (btrim(service_name) <> ''),
+    price NUMERIC(12,3) NOT NULL
+        CHECK (price >= 0 AND price <> 'NaN'::numeric),
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+
+    UNIQUE (company_id, service_name)
+);
+
+-- Shipments
+
+CREATE TABLE delivery.shipment (
+    shipment_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    service_id BIGINT NOT NULL
+        REFERENCES delivery.delivery_service(service_id)
+        ON DELETE RESTRICT,
+
+    shipment_type VARCHAR(25) NOT NULL CHECK (
+        shipment_type IN (
+            'customer_delivery',
+            'supplier_delivery'
+        )
+    ),
+
+    order_reference VARCHAR(100),
+    purchase_order_reference VARCHAR(100),
+
+    tracking_number VARCHAR(100) NOT NULL UNIQUE
+        CHECK (
+            tracking_number = btrim(tracking_number)
+            AND tracking_number <> ''
+        ),
+
+    pickup_address TEXT NOT NULL
+        CHECK (btrim(pickup_address) <> ''),
+
+    delivery_address TEXT NOT NULL
+        CHECK (btrim(delivery_address) <> ''),
+
+    delivery_fee NUMERIC(12,3) NOT NULL
+        CHECK (
+            delivery_fee >= 0
+            AND delivery_fee <> 'NaN'::numeric
+        ),
+
+    status VARCHAR(25) NOT NULL DEFAULT 'pending'
+        CHECK (status IN (
+            'pending',
+            'picked_up',
+            'in_transit',
+            'out_for_delivery',
+            'delivered',
+            'failed',
+            'cancelled',
+            'returned'
+        )),
+
+    status_note TEXT,
+
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    estimated_delivery_at TIMESTAMPTZ,
+    picked_up_at TIMESTAMPTZ,
+    delivered_at TIMESTAMPTZ,
+
+    CONSTRAINT shipment_reference_type_check CHECK (
+        (
+            shipment_type = 'customer_delivery'
+            AND order_reference IS NOT NULL
+            AND order_reference = btrim(order_reference)
+            AND order_reference <> ''
+            AND purchase_order_reference IS NULL
+        )
+        OR
+        (
+            shipment_type = 'supplier_delivery'
+            AND purchase_order_reference IS NOT NULL
+            AND purchase_order_reference = btrim(purchase_order_reference)
+            AND purchase_order_reference <> ''
+            AND order_reference IS NULL
+        )
+    ),
+
+    CONSTRAINT shipment_exception_note_check CHECK (
+        status NOT IN ('failed', 'cancelled', 'returned')
+        OR (
+            status_note IS NOT NULL
+            AND btrim(status_note) <> ''
+        )
+    ),
+
+    CONSTRAINT shipment_time_check CHECK (
+        updated_at >= created_at
+        AND (
+            estimated_delivery_at IS NULL
+            OR estimated_delivery_at >= created_at
+        )
+        AND (
+            picked_up_at IS NULL
+            OR picked_up_at >= created_at
+        )
+        AND (
+            delivered_at IS NULL
+            OR (
+                picked_up_at IS NOT NULL
+                AND delivered_at >= picked_up_at
+            )
+        )
+        AND (
+            status <> 'delivered'
+            OR delivered_at IS NOT NULL
+        )
+    )
+);
+
+-- Shipment History
+
+CREATE TABLE delivery.shipment_history (
+    history_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+
+    shipment_id BIGINT NOT NULL
+        REFERENCES delivery.shipment(shipment_id)
+        ON DELETE RESTRICT,
+
+    previous_status VARCHAR(25) CHECK (
+        previous_status IN (
+            'pending', 'picked_up', 'in_transit',
+            'out_for_delivery', 'delivered',
+            'failed', 'cancelled', 'returned'
+        )
+    ),
+
+    status VARCHAR(25) NOT NULL CHECK (
+        status IN (
+            'pending', 'picked_up', 'in_transit',
+            'out_for_delivery', 'delivered',
+            'failed', 'cancelled', 'returned'
+        )
+    ),
+
+    date TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    note TEXT,
+
+    CHECK (
+        (previous_status IS NULL AND status = 'pending')
+        OR
+        (previous_status IS NOT NULL AND previous_status <> status)
+    )
+);
+
+-- Indexes
+
+CREATE INDEX shipment_service_idx
+ON delivery.shipment(service_id);
+
+CREATE INDEX shipment_order_idx
+ON delivery.shipment(order_reference)
+WHERE order_reference IS NOT NULL;
+
+CREATE INDEX shipment_purchase_order_idx
+ON delivery.shipment(purchase_order_reference)
+WHERE purchase_order_reference IS NOT NULL;
+
+CREATE INDEX shipment_status_created_idx
+ON delivery.shipment(status, created_at DESC);
+
+CREATE INDEX shipment_history_lookup_idx
+ON delivery.shipment_history(shipment_id, date, history_id);
+
+-- Documentation
+
+COMMENT ON COLUMN delivery.shipment.order_reference
+IS 'External Marketplace order identifier; Django validates existence and authorization.';
+
+COMMENT ON COLUMN delivery.shipment.purchase_order_reference
+IS 'External Shop purchase order identifier; permits multiple partial shipments per purchase order.';
+
+COMMENT ON COLUMN delivery.shipment.tracking_number
+IS 'Unique platform tracking identifier, not necessarily carrier tracking code.';
+
+COMMENT ON COLUMN delivery.shipment.delivery_fee
+IS 'Immutable agreed logistics fee in JOD; defaults to current service price on insertion.';
+
+COMMENT ON COLUMN delivery.shipment.delivered_at
+IS 'First successful delivery timestamp; retained on a later return.';
+
+COMMENT ON COLUMN delivery.shipment_history.date
+IS 'Time at which the local database recorded the transition.';
+
+COMMIT;
