@@ -1,0 +1,191 @@
+-- Delivery Company Database
+-- 02_functions.sql
+
+BEGIN;
+
+-- Prevent changing the company of an existing service
+
+CREATE FUNCTION delivery.guard_service_company()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF NEW.company_id IS DISTINCT FROM OLD.company_id THEN
+        RAISE EXCEPTION
+            'Service company cannot be changed; create a new service'
+            USING ERRCODE = '23514';
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER service_company_guard
+BEFORE UPDATE ON delivery.delivery_service
+FOR EACH ROW
+EXECUTE FUNCTION delivery.guard_service_company();
+
+
+-- Validate shipment status transitions
+
+CREATE FUNCTION delivery.is_valid_transition(
+    p_old TEXT,
+    p_new TEXT
+)
+RETURNS BOOLEAN
+LANGUAGE sql
+IMMUTABLE STRICT
+AS $$
+    SELECT CASE p_old
+
+        WHEN 'pending' THEN
+            p_new IN ('picked_up', 'cancelled')
+
+        WHEN 'picked_up' THEN
+            p_new IN ('in_transit', 'failed', 'returned')
+
+        WHEN 'in_transit' THEN
+            p_new IN ('out_for_delivery', 'failed', 'returned')
+
+        WHEN 'out_for_delivery' THEN
+            p_new IN ('delivered', 'failed', 'returned')
+
+        WHEN 'failed' THEN
+            p_new IN ('in_transit', 'out_for_delivery', 'returned')
+
+        WHEN 'delivered' THEN
+            p_new = 'returned'
+
+        ELSE FALSE
+
+    END;
+$$;
+
+
+-- Validate shipment creation and updates
+
+CREATE FUNCTION delivery.guard_shipment()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_price NUMERIC(12,3);
+    v_now TIMESTAMPTZ := clock_timestamp();
+
+BEGIN
+
+    IF TG_OP = 'INSERT' THEN
+
+        IF NEW.status IS DISTINCT FROM 'pending' THEN
+            RAISE EXCEPTION 'New shipments must start pending'
+                USING ERRCODE = '23514';
+        END IF;
+
+        SELECT s.price INTO v_price
+        FROM delivery.delivery_service s
+        JOIN delivery.delivery_company c
+            ON c.company_id = s.company_id
+        WHERE s.service_id = NEW.service_id
+            AND s.is_active
+            AND c.is_active
+        FOR SHARE OF s, c;
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION
+                'Delivery service or company missing/inactive'
+                USING ERRCODE = '23514';
+        END IF;
+
+        NEW.delivery_fee :=
+            COALESCE(NEW.delivery_fee, v_price);
+
+        NEW.created_at := v_now;
+        NEW.updated_at := v_now;
+        NEW.picked_up_at := NULL;
+        NEW.delivered_at := NULL;
+
+        RETURN NEW;
+
+    END IF;
+
+    -- Prevent modification of original booking information
+
+    IF ROW(
+        NEW.shipment_id,
+        NEW.service_id,
+        NEW.shipment_type,
+        NEW.order_reference,
+        NEW.purchase_order_reference,
+        NEW.tracking_number,
+        NEW.pickup_address,
+        NEW.delivery_address,
+        NEW.delivery_fee,
+        NEW.created_at
+    )
+    IS DISTINCT FROM ROW(
+        OLD.shipment_id,
+        OLD.service_id,
+        OLD.shipment_type,
+        OLD.order_reference,
+        OLD.purchase_order_reference,
+        OLD.tracking_number,
+        OLD.pickup_address,
+        OLD.delivery_address,
+        OLD.delivery_fee,
+        OLD.created_at
+    ) THEN
+
+        RAISE EXCEPTION
+            'Booking fields are immutable; cancel pending shipment and rebook if needed'
+            USING ERRCODE = '23514';
+
+    END IF;
+
+    NEW.picked_up_at := OLD.picked_up_at;
+    NEW.delivered_at := OLD.delivered_at;
+    NEW.updated_at := GREATEST(v_now, OLD.updated_at);
+
+    IF NEW.status IS DISTINCT FROM OLD.status THEN
+
+        IF NOT COALESCE(
+            delivery.is_valid_transition(
+                OLD.status,
+                NEW.status
+            ), FALSE
+        ) THEN
+
+            RAISE EXCEPTION
+                'Invalid shipment status transition: % -> %',
+                OLD.status,
+                NEW.status
+                USING ERRCODE = '23514';
+
+        END IF;
+
+        IF NEW.status = 'picked_up' THEN
+            NEW.picked_up_at := NEW.updated_at;
+        END IF;
+
+        IF NEW.status = 'delivered' THEN
+            NEW.delivered_at := NEW.updated_at;
+        END IF;
+
+    ELSIF NEW.status_note IS DISTINCT FROM OLD.status_note THEN
+
+        RAISE EXCEPTION
+            'Status note can only change with status'
+            USING ERRCODE = '23514';
+
+    END IF;
+
+    RETURN NEW;
+
+END;
+$$;
+
+CREATE TRIGGER shipment_guard
+BEFORE INSERT OR UPDATE ON delivery.shipment
+FOR EACH ROW
+EXECUTE FUNCTION delivery.guard_shipment();
+
+COMMIT;
